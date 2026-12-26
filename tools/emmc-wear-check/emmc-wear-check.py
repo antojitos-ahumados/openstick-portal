@@ -17,6 +17,8 @@ Usage / Використання:
   emmc-wear-check --log              append one line to the log / додати рядок у журнал
   emmc-wear-check --max-daily-mb N   write-rate alert threshold (default 1000)
                                      поріг сповіщення про швидкість запису
+  emmc-wear-check --min-delta-hours H  minimum window for the delta alert (default 1.0)
+                                     мінімальне вікно для сповіщення за різницею
   emmc-wear-check --help
 
 EN: Run as root to read the EXT_CSD revision (debugfs) and per-process writers
@@ -259,7 +261,8 @@ def parse_log_line(line):
             kv[k] = v
     rec = {"ts": ts, "uptime_days": parse_float(kv.get("uptime_days")),
            "written_mb": parse_float(kv.get("written_mb")),
-           "life_a": None, "life_b": None}
+           "life_a": None, "life_b": None,
+           "lifetime_written_mb": parse_float(kv.get("lifetime_written_mb"))}
     lt = kv.get("life_time", "").split("/")
     if len(lt) == 2:
         rec["life_a"], rec["life_b"] = parse_hex(lt[0]), parse_hex(lt[1])
@@ -281,6 +284,63 @@ def previous_entry():
         if rec is not None:
             return rec
     return None
+
+
+def log_entries():
+    # EN: Return all parseable log entries, oldest first.
+    # UK: Повернути всі записи журналу, які вдалося розібрати, від найстарішого.
+    try:
+        with open(LOG) as f:
+            lines = [ln for ln in f.read().splitlines() if ln.strip()]
+    except OSError:
+        return []
+    out = []
+    for ln in lines:
+        rec = parse_log_line(ln)
+        if rec is not None:
+            out.append(rec)
+    return out
+
+
+def rebooted_since(prev, days, written):
+    # EN: True if the device rebooted after the previous entry: uptime went
+    #     backwards or the since-boot write counter dropped. Log values are
+    #     rounded (uptime to 0.01 day, written to 0.1 MiB), so allow that slack.
+    # UK: True, якщо після попереднього запису було перезавантаження: uptime
+    #     зменшився або лічильник записів від завантаження впав. Значення в
+    #     журналі округлені (uptime до 0.01 дня, записи до 0.1 МіБ), тому
+    #     допустити цей запас.
+    return (days < prev["uptime_days"] - 0.0051
+            or written < prev["written_mb"] - 0.051)
+
+
+def compute_lifetime(prev, days, written):
+    # EN: Cumulative MiB written across reboots, carried in the log itself.
+    #     - No previous entry, or previous entry without lifetime_written_mb
+    #       (upgrade from an older log): start from the current written_mb.
+    #     - No reboot: add the writes since the previous entry.
+    #     - Reboot: bank the previous boot and add the new boot's writes.
+    #     Only --log runs store the new total; other runs just display it.
+    # UK: Сумарні МіБ, записані з урахуванням перезавантажень, зберігаються в
+    #     самому журналі.
+    #     - Немає попереднього запису або в ньому немає lifetime_written_mb
+    #       (оновлення зі старого журналу): почати з поточного written_mb.
+    #     - Без перезавантаження: додати записи від попереднього запису.
+    #     - Перезавантаження: зберегти попереднє завантаження і додати записи
+    #       нового завантаження.
+    #     Нову суму зберігає лише запуск --log; інші запуски лише показують її.
+    if written is None:
+        return None, "unavailable"
+    if prev is None:
+        return written, "initialized-no-previous-sample"
+    base = prev.get("lifetime_written_mb")
+    if base is None:
+        return written, "initialized-from-older-log"
+    if days is None:
+        return base, "uptime-unavailable"
+    if rebooted_since(prev, days, written):
+        return base + written, "reboot-recovered"
+    return base + max(0.0, written - prev["written_mb"]), "incremented"
 
 
 def compute_delta(prev, now, days, written):
@@ -307,17 +367,21 @@ def compute_delta(prev, now, days, written):
     #     тому округлене вгору попереднє значення може здаватися трохи більшим
     #     за поточне. Допустити цей запас; справжнє перезавантаження зменшує
     #     uptime значно сильніше.
-    if days < prev["uptime_days"] - 0.0051 or written < prev["written_mb"] - 0.051:
+    if rebooted_since(prev, days, written):
         res["status"] = "rebooted-since-previous-sample"
         return res
-    delta = written - prev["written_mb"]
+    # EN: Within the rounding slack the difference can be slightly negative;
+    #     show 0 instead of a bogus negative delta.
+    # UK: У межах запасу на округлення різниця може бути трохи від'ємною;
+    #     показати 0 замість хибної від'ємної різниці.
+    delta = max(0.0, written - prev["written_mb"])
     res["delta_mb"] = round(delta, 1)
     res["delta_mb_per_day"] = round(delta / (elapsed_h / 24.0), 1)
     res["status"] = "ok"
     return res
 
 
-def collect(threshold):
+def collect(threshold, min_delta_hours=1.0):
     now = datetime.datetime.now().astimezone()
     lt_raw = read(DEV + "/device/life_time")
     lt = (lt_raw or "").split()
@@ -328,8 +392,16 @@ def collect(threshold):
     rev = ext_csd_rev()
     spec, supported, note = spec_info(rev, la, lb, pe)
     written, days, per_day = writes_since_boot()
-    prev = previous_entry()
+    entries = log_entries()
+    prev = entries[-1] if entries else None
+    first_log_date = entries[0]["ts"].date().isoformat() if entries else now.date().isoformat()
     delta = compute_delta(prev, now, days, written)
+    lifetime, lifetime_status = compute_lifetime(prev, days, written)
+    # EN: Unrounded elapsed hours, used for the minimum-window check.
+    # UK: Неокруглені години, що минули; використовуються для перевірки мінімального вікна.
+    elapsed_exact = None
+    if prev is not None:
+        elapsed_exact = (now - prev["ts"]).total_seconds() / 3600.0
     # EN: /proc/<pid>/io is root-only for other users' processes, so a non-root
     #     run would only see its own processes. Report writers only as root.
     # UK: /proc/<pid>/io доступний лише root для процесів інших користувачів,
@@ -357,10 +429,21 @@ def collect(threshold):
     # UK: Сповіщення про швидкість запису для будь-якого чипа. Спершу брати
     #     різницю від попереднього вимірювання; на свіжій базовій точці -
     #     середнє від завантаження.
+    # EN: A delta measured over a short window (minutes) is noisy once scaled
+    #     to a day, so the delta alert only fires when the window is at least
+    #     min_delta_hours. The delta itself is still computed and shown.
+    # UK: Різниця, виміряна за коротке вікно (хвилини), є шумною після
+    #     масштабування до доби, тому сповіщення за різницею спрацьовує лише
+    #     коли вікно не менше min_delta_hours. Сама різниця все одно
+    #     обчислюється і показується.
     rate_source = None
+    delta_alert_skipped = None
     if delta["delta_mb_per_day"] is not None:
         rate_source = "delta"
-        if delta["delta_mb_per_day"] > threshold:
+        if elapsed_exact is not None and elapsed_exact < min_delta_hours:
+            delta_alert_skipped = ("short-window: %.2f h since previous sample < %.2f h minimum"
+                                   % (elapsed_exact, min_delta_hours))
+        elif delta["delta_mb_per_day"] > threshold:
             alerts.append("write rate %.1f MiB/day since previous sample exceeds %.1f MiB/day"
                           % (delta["delta_mb_per_day"], threshold))
     elif days is not None and per_day is not None and days >= 0.25:
@@ -396,6 +479,11 @@ def collect(threshold):
         "delta_mib_per_day": delta["delta_mb_per_day"],
         "write_rate_alert_basis": rate_source,
         "max_daily_mb": threshold,
+        "min_delta_hours": min_delta_hours,
+        "delta_alert_skipped": delta_alert_skipped,
+        "lifetime_written_mib": r(lifetime),
+        "lifetime_status": lifetime_status,
+        "lifetime_tracked_since": first_log_date,
         "top_writers": [{"comm": c, "pid": p, "written_mib": round(wb / MIB, 1)}
                         for wb, p, c in tops] if tops else None,
         "alerts": alerts,
@@ -422,6 +510,8 @@ def print_summary(m):
     print("Uptime:       %s days" % fmt(m["uptime_days"], "%.2f"))
     print("Written:      %s MiB since boot" % fmt(m["written_mib_since_boot"]))
     print("Avg rate:     %s MiB/day since boot" % fmt(m["avg_mib_per_day_since_boot"]))
+    print("Lifetime:     %s MiB (tracked since %s)"
+          % (fmt(m["lifetime_written_mib"]), m["lifetime_tracked_since"]))
     if m["delta_status"] == "ok":
         print("Delta rate:   %s MiB/day (%s MiB in %s h since %s)"
               % (fmt(m["delta_mib_per_day"]), fmt(m["delta_mib"]),
@@ -429,6 +519,8 @@ def print_summary(m):
     else:
         print("Delta rate:   na (%s)" % m["delta_status"])
     print("Threshold:    %s MiB/day" % fmt(m["max_daily_mb"]))
+    if m["delta_alert_skipped"]:
+        print("Delta alert:  skipped (%s)" % m["delta_alert_skipped"])
     if m["top_writers"]:
         print("Top writers (bytes written to storage since each process started):")
         for i, w in enumerate(m["top_writers"], 1):
@@ -455,7 +547,7 @@ def log_line(m):
         spec = m["emmc_spec"].split(" (")[0].replace(" ", "")
     line = ("%s spec=%s ext_csd_rev=%s life_time=%s/%s life_A=%s life_B=%s "
             "pre_eol=%s pre_eol_status=%s uptime_days=%s written_mb=%s mb_per_day=%s "
-            "delta_mb=%s delta_mb_per_day=%s top3=%s%s") % (
+            "delta_mb=%s delta_mb_per_day=%s lifetime_written_mb=%s top3=%s%s") % (
         m["timestamp"], spec,
         "na" if m["ext_csd_rev"] is None else m["ext_csd_rev"],
         lt["type_a"]["raw"] or "na", lt["type_b"]["raw"] or "na",
@@ -464,6 +556,7 @@ def log_line(m):
         fmt(m["uptime_days"], "%.2f"), fmt(m["written_mib_since_boot"]),
         fmt(m["avg_mib_per_day_since_boot"]),
         fmt(m["delta_mib"]), fmt(m["delta_mib_per_day"]),
+        fmt(m["lifetime_written_mib"]),
         top3,
         "".join(" ALERT: " + a for a in m["alerts"]),
     )
@@ -473,6 +566,13 @@ def log_line(m):
 def threshold_default():
     v = parse_float(os.environ.get("EMMC_MAX_DAILY_MB"))
     return v if v is not None and v > 0 else 1000.0
+
+
+def min_delta_default():
+    # EN: Default minimum delta window: 1 hour, or EMMC_MIN_DELTA_HOURS.
+    # UK: Типове мінімальне вікно різниці: 1 година, або EMMC_MIN_DELTA_HOURS.
+    v = parse_float(os.environ.get("EMMC_MIN_DELTA_HOURS"))
+    return v if v is not None and v >= 0 else 1.0
 
 
 def main():
@@ -486,12 +586,19 @@ def main():
     ap.add_argument("--max-daily-mb", type=float, default=None, metavar="N",
                     help="write-rate alert threshold in MiB/day (default 1000, "
                          "or EMMC_MAX_DAILY_MB)")
+    ap.add_argument("--min-delta-hours", type=float, default=None, metavar="H",
+                    help="minimum hours since the previous log entry before the "
+                         "delta write-rate alert is evaluated (default 1.0, "
+                         "or EMMC_MIN_DELTA_HOURS)")
     args = ap.parse_args()
     threshold = args.max_daily_mb if args.max_daily_mb is not None else threshold_default()
     if threshold <= 0:
         ap.error("--max-daily-mb must be positive")
+    min_delta = args.min_delta_hours if args.min_delta_hours is not None else min_delta_default()
+    if min_delta < 0:
+        ap.error("--min-delta-hours must not be negative")
 
-    m = collect(threshold)
+    m = collect(threshold, min_delta)
     if args.json:
         print(json.dumps(m, separators=(",", ":"), ensure_ascii=True))
     else:

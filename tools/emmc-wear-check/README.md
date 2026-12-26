@@ -37,6 +37,22 @@ Based on the eMMC health readout idea in
   there is no usable previous sample, if the average since boot is above the
   threshold and uptime is at least 0.25 day. A delta measured over a very short
   interval (minutes) is noisy because it is scaled up to a full day.
+  The delta is always computed and shown, but the delta `ALERT:` only fires
+  when at least `--min-delta-hours` (default 1.0, or `EMMC_MIN_DELTA_HOURS`)
+  have passed since the previous entry. For a shorter window the summary and
+  JSON say that the delta alert was skipped, so manual runs minutes after a
+  log entry do not raise false alerts, while the daily timer run always
+  evaluates it.
+- **Cumulative writes across reboots:** each `--log` line stores
+  `lifetime_written_mb`, the total MiB written since tracking began. Without a
+  reboot it grows by the writes since the previous entry. After a reboot the
+  previous boot is kept and the new boot's writes are added. When upgrading
+  from older log lines without `lifetime_written_mb`, the total starts from the
+  current `written_mb`. The summary shows
+  `Lifetime: <X> MiB (tracked since <first_log_date>)`, and `--json` includes
+  `lifetime_written_mib`. Only `--log` runs (the daily timer) save the new
+  total, so writes between the last run before a reboot and the reboot itself
+  are not counted.
 - `/proc/<pid>/io` (root only) lists the top 5 processes by bytes written.
 
 ### Usage
@@ -46,11 +62,14 @@ sudo emmc-wear-check                     # human-readable summary, writes nothin
 sudo emmc-wear-check --json              # compact JSON on stdout, writes nothing
 sudo emmc-wear-check --log               # summary + append one line to /var/log/emmc-wear.log
 sudo emmc-wear-check --max-daily-mb 500  # change the write-rate alert threshold
+sudo emmc-wear-check --min-delta-hours 6 # change the minimum delta alert window
 ```
 
 The threshold defaults to 1000 MiB/day. It can also be set with the
 `EMMC_MAX_DAILY_MB` environment variable (`--max-daily-mb` wins).
 `EMMC_DEV` and `EMMC_WEAR_LOG` override the device and log paths.
+`--min-delta-hours` defaults to 1.0 and can also be set with
+`EMMC_MIN_DELTA_HOURS` (`--min-delta-hours` wins).
 
 ### Install
 
@@ -117,6 +136,22 @@ Linux-пристроїв, який лише читає дані. Він чита
   придатного попереднього вимірювання немає, якщо середнє від завантаження
   перевищує поріг і uptime не менше 0.25 дня. Різниця, виміряна за дуже короткий
   інтервал (хвилини), є шумною, бо масштабується до цілої доби.
+  Різниця завжди обчислюється і показується, але `ALERT:` за різницею
+  спрацьовує лише тоді, коли від попереднього запису минуло щонайменше
+  `--min-delta-hours` (типово 1.0, або `EMMC_MIN_DELTA_HOURS`). Для коротшого
+  вікна звіт і JSON повідомляють, що сповіщення за різницею пропущено, тому
+  ручні запуски через кілька хвилин після запису журналу не дають хибних
+  сповіщень, а щоденний запуск таймера завжди його перевіряє.
+- **Сумарні записи з урахуванням перезавантажень:** кожен рядок `--log` зберігає
+  `lifetime_written_mb` - загальну кількість МіБ, записаних від початку
+  відстеження. Без перезавантаження вона зростає на записи від попереднього
+  запису. Після перезавантаження попереднє завантаження зберігається і
+  додаються записи нового завантаження. Під час оновлення зі старих рядків
+  журналу без `lifetime_written_mb` сума починається з поточного `written_mb`.
+  Звіт показує `Lifetime: <X> MiB (tracked since <first_log_date>)`, а `--json`
+  містить `lifetime_written_mib`. Нову суму зберігають лише запуски `--log`
+  (щоденний таймер), тому записи між останнім запуском перед
+  перезавантаженням і самим перезавантаженням не враховуються.
 - `/proc/<pid>/io` (лише root) показує 5 процесів, що записали найбільше байтів.
 
 ### Використання
@@ -126,11 +161,14 @@ sudo emmc-wear-check                     # зрозумілий звіт, ніч
 sudo emmc-wear-check --json              # компактний JSON у stdout, нічого не записує
 sudo emmc-wear-check --log               # звіт + один рядок у /var/log/emmc-wear.log
 sudo emmc-wear-check --max-daily-mb 500  # змінити поріг сповіщення про швидкість запису
+sudo emmc-wear-check --min-delta-hours 6 # змінити мінімальне вікно сповіщення за різницею
 ```
 
 Типовий поріг - 1000 МіБ/день. Його також можна задати змінною середовища
 `EMMC_MAX_DAILY_MB` (`--max-daily-mb` має перевагу).
 `EMMC_DEV` та `EMMC_WEAR_LOG` змінюють шляхи до пристрою та журналу.
+`--min-delta-hours` типово дорівнює 1.0; його також можна задати через
+`EMMC_MIN_DELTA_HOURS` (`--min-delta-hours` має перевагу).
 
 ### Встановлення
 
