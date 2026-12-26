@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily read-only eMMC wear and write-rate log
+Documentation=https://github.com/arsenius88/openstick-portal
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/emmc-wear-check --log
+Nice=10
+IOSchedulingClass=idle

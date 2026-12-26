@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily eMMC wear check at 06:15
+
+[Timer]
+OnCalendar=*-*-* 06:15:00
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
