@@ -262,6 +262,10 @@ def parse_log_line(line):
     rec = {"ts": ts, "uptime_days": parse_float(kv.get("uptime_days")),
            "written_mb": parse_float(kv.get("written_mb")),
            "life_a": None, "life_b": None,
+           # EN: lifetime_written_mb exists only in newer log lines; older lines
+           #     give None here, which tells compute_lifetime() to upgrade.
+           # UK: lifetime_written_mb є лише в новіших рядках журналу; старі рядки
+           #     дають тут None, що вказує compute_lifetime() виконати оновлення.
            "lifetime_written_mb": parse_float(kv.get("lifetime_written_mb"))}
     lt = kv.get("life_time", "").split("/")
     if len(lt) == 2:
@@ -302,16 +306,43 @@ def log_entries():
     return out
 
 
+# EN: Rounding tolerances for comparing current counters with logged ones.
+#     The log stores uptime_days with 2 decimals and written_mb with 1 decimal,
+#     so a logged value can be up to half a unit above the real value
+#     (0.005 day, 0.05 MiB). A tiny extra margin covers float noise.
+# UK: Допуски на округлення для порівняння поточних лічильників із записаними.
+#     Журнал зберігає uptime_days з 2 знаками після коми, а written_mb - з 1,
+#     тому записане значення може бути до половини одиниці більшим за справжнє
+#     (0.005 дня, 0.05 МіБ). Невеликий додатковий запас покриває похибку float.
+UPTIME_ROUND_TOL_DAYS = 0.0051
+WRITTEN_ROUND_TOL_MB = 0.051
+
+
 def rebooted_since(prev, days, written):
-    # EN: True if the device rebooted after the previous entry: uptime went
-    #     backwards or the since-boot write counter dropped. Log values are
-    #     rounded (uptime to 0.01 day, written to 0.1 MiB), so allow that slack.
-    # UK: True, якщо після попереднього запису було перезавантаження: uptime
-    #     зменшився або лічильник записів від завантаження впав. Значення в
-    #     журналі округлені (uptime до 0.01 дня, записи до 0.1 МіБ), тому
-    #     допустити цей запас.
-    return (days < prev["uptime_days"] - 0.0051
-            or written < prev["written_mb"] - 0.051)
+    # EN: Decide whether the device rebooted after the previous log entry.
+    #     Why: both /proc/uptime and the mmcblk0 sectors-written counter restart
+    #     from zero at boot. So if either one is now clearly smaller than the
+    #     value saved in the previous entry, a reboot happened in between.
+    #     Why the tolerance: without it, a logged value that was rounded up
+    #     could look larger than the current value and fake a reboot (this
+    #     happened in testing right after a --log run). A real reboot drops
+    #     uptime by far more than 0.005 day, so genuine reboots are still caught.
+    #     Used by both the delta calculation and the lifetime total, so the two
+    #     always agree on whether a reboot happened.
+    # UK: Визначити, чи було перезавантаження після попереднього запису журналу.
+    #     Навіщо: і /proc/uptime, і лічильник записаних секторів mmcblk0
+    #     починаються з нуля після завантаження. Тому якщо хоча б один із них
+    #     зараз явно менший за значення з попереднього запису, між ними було
+    #     перезавантаження.
+    #     Навіщо допуск: без нього записане значення, округлене вгору, могло б
+    #     здаватися більшим за поточне і хибно вказувати на перезавантаження
+    #     (так сталося під час тестування одразу після запуску --log). Справжнє
+    #     перезавантаження зменшує uptime значно більше ніж на 0.005 дня, тому
+    #     справжні перезавантаження все одно виявляються.
+    #     Використовується і для обчислення різниці, і для сумарного лічильника,
+    #     щоб обидва завжди однаково визначали факт перезавантаження.
+    return (days < prev["uptime_days"] - UPTIME_ROUND_TOL_DAYS
+            or written < prev["written_mb"] - WRITTEN_ROUND_TOL_MB)
 
 
 def compute_lifetime(prev, days, written):
@@ -321,6 +352,10 @@ def compute_lifetime(prev, days, written):
     #     - No reboot: add the writes since the previous entry.
     #     - Reboot: bank the previous boot and add the new boot's writes.
     #     Only --log runs store the new total; other runs just display it.
+    #     Why keep it in the log: the log is the only state this tool writes,
+    #     so no extra state file is needed and the daily line stays small.
+    #     Limit: writes between the last --log run and a reboot are lost,
+    #     because nothing records them before the counters reset.
     # UK: Сумарні МіБ, записані з урахуванням перезавантажень, зберігаються в
     #     самому журналі.
     #     - Немає попереднього запису або в ньому немає lifetime_written_mb
@@ -329,17 +364,46 @@ def compute_lifetime(prev, days, written):
     #     - Перезавантаження: зберегти попереднє завантаження і додати записи
     #       нового завантаження.
     #     Нову суму зберігає лише запуск --log; інші запуски лише показують її.
+    #     Навіщо зберігати в журналі: журнал - єдиний стан, який записує цей
+    #     інструмент, тому окремий файл стану не потрібен, а щоденний рядок
+    #     лишається малим.
+    #     Обмеження: записи між останнім запуском --log і перезавантаженням
+    #     втрачаються, бо ніщо не фіксує їх до скидання лічильників.
     if written is None:
+        # EN: The block statistics could not be read; nothing to add.
+        # UK: Статистику блокового пристрою прочитати не вдалося; додавати нічого.
         return None, "unavailable"
     if prev is None:
+        # EN: First run ever: start counting from what this boot has written.
+        # UK: Найперший запуск: почати відлік від того, що записано за це завантаження.
         return written, "initialized-no-previous-sample"
     base = prev.get("lifetime_written_mb")
     if base is None:
+        # EN: Upgrade path: older log lines have written_mb but no lifetime
+        #     total. Start the total at the current boot's written_mb so it is
+        #     never lower than what this boot already wrote, and accumulate
+        #     from here on.
+        # UK: Шлях оновлення: старі рядки журналу мають written_mb, але не мають
+        #     сумарного значення. Почати суму з written_mb поточного
+        #     завантаження, щоб вона не була меншою за вже записане за це
+        #     завантаження, і далі накопичувати.
         return written, "initialized-from-older-log"
     if days is None:
+        # EN: Without uptime a reboot cannot be ruled out; keep the saved total.
+        # UK: Без uptime не можна виключити перезавантаження; зберегти записану суму.
         return base, "uptime-unavailable"
     if rebooted_since(prev, days, written):
+        # EN: Reboot recovery: the since-boot counter restarted at zero, so the
+        #     previous boot's writes are already banked in the saved total.
+        #     Add everything the new boot has written so far.
+        # UK: Відновлення після перезавантаження: лічильник від завантаження
+        #     почався з нуля, тому записи попереднього завантаження вже враховані
+        #     в збереженій сумі. Додати все, що записало нове завантаження.
         return base + written, "reboot-recovered"
+    # EN: Same boot: add only the writes made since the previous entry.
+    #     max(0.0, ...) ignores a tiny negative difference caused by rounding.
+    # UK: Те саме завантаження: додати лише записи, зроблені після попереднього
+    #     запису. max(0.0, ...) ігнорує малу від'ємну різницю через округлення.
     return base + max(0.0, written - prev["written_mb"]), "incremented"
 
 
@@ -360,13 +424,12 @@ def compute_delta(prev, now, days, written):
     if elapsed_h <= 0:
         res["status"] = "clock-not-forward"
         return res
-    # EN: Log values are rounded (uptime to 0.01 day, written to 0.1 MiB), so a
-    #     rounded-up previous value can look slightly larger than the current
-    #     one. Allow that rounding slack; a real reboot drops uptime far more.
-    # UK: Значення в журналі округлені (uptime до 0.01 дня, записи до 0.1 МіБ),
-    #     тому округлене вгору попереднє значення може здаватися трохи більшим
-    #     за поточне. Допустити цей запас; справжнє перезавантаження зменшує
-    #     uptime значно сильніше.
+    # EN: After a reboot the delta would mix two boots, so report "na" instead
+    #     of a misleading number. rebooted_since() applies the rounding
+    #     tolerance explained above it.
+    # UK: Після перезавантаження різниця змішала б два завантаження, тому
+    #     показати "na" замість оманливого числа. rebooted_since() застосовує
+    #     допуск на округлення, описаний над нею.
     if rebooted_since(prev, days, written):
         res["status"] = "rebooted-since-previous-sample"
         return res
@@ -394,11 +457,17 @@ def collect(threshold, min_delta_hours=1.0):
     written, days, per_day = writes_since_boot()
     entries = log_entries()
     prev = entries[-1] if entries else None
+    # EN: "tracked since" = date of the first log entry; today if the log is empty.
+    # UK: "tracked since" = дата першого запису журналу; сьогодні, якщо журнал порожній.
     first_log_date = entries[0]["ts"].date().isoformat() if entries else now.date().isoformat()
     delta = compute_delta(prev, now, days, written)
     lifetime, lifetime_status = compute_lifetime(prev, days, written)
-    # EN: Unrounded elapsed hours, used for the minimum-window check.
-    # UK: Неокруглені години, що минули; використовуються для перевірки мінімального вікна.
+    # EN: Unrounded elapsed hours, used for the minimum-window check. The
+    #     displayed elapsed_hours is rounded to 2 decimals, which could turn a
+    #     few seconds into 0.00 and blur the comparison near the limit.
+    # UK: Неокруглені години, що минули, для перевірки мінімального вікна.
+    #     Показане elapsed_hours округлене до 2 знаків, тому кілька секунд могли б
+    #     стати 0.00 і спотворити порівняння біля межі.
     elapsed_exact = None
     if prev is not None:
         elapsed_exact = (now - prev["ts"]).total_seconds() / 3600.0
@@ -432,14 +501,27 @@ def collect(threshold, min_delta_hours=1.0):
     # EN: A delta measured over a short window (minutes) is noisy once scaled
     #     to a day, so the delta alert only fires when the window is at least
     #     min_delta_hours. The delta itself is still computed and shown.
+    #     Why: delta_mb_per_day = delta_mb / (elapsed_hours / 24). Over a few
+    #     minutes even a small burst of writes is scaled up to a full day and
+    #     can exceed the threshold, which is a false alarm. The daily timer
+    #     runs about 24 h after the previous entry, so it always evaluates the
+    #     alert. When skipped, the summary and JSON say so explicitly.
     # UK: Різниця, виміряна за коротке вікно (хвилини), є шумною після
     #     масштабування до доби, тому сповіщення за різницею спрацьовує лише
     #     коли вікно не менше min_delta_hours. Сама різниця все одно
     #     обчислюється і показується.
+    #     Навіщо: delta_mb_per_day = delta_mb / (elapsed_hours / 24). За кілька
+    #     хвилин навіть невеликий сплеск записів масштабується до цілої доби і
+    #     може перевищити поріг, що є хибною тривогою. Щоденний таймер
+    #     спрацьовує приблизно через 24 год після попереднього запису, тому
+    #     завжди перевіряє сповіщення. Якщо перевірку пропущено, звіт і JSON
+    #     прямо про це повідомляють.
     rate_source = None
     delta_alert_skipped = None
     if delta["delta_mb_per_day"] is not None:
         rate_source = "delta"
+        # EN: Short window: record why the alert was skipped, but do not alert.
+        # UK: Коротке вікно: записати, чому сповіщення пропущено, але не сповіщати.
         if elapsed_exact is not None and elapsed_exact < min_delta_hours:
             delta_alert_skipped = ("short-window: %.2f h since previous sample < %.2f h minimum"
                                    % (elapsed_exact, min_delta_hours))
