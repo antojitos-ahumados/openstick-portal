@@ -1,6 +1,7 @@
 # emmc-wear-check configuration
-# Version: 2026-12-29.1
+# Version: 2026-12-30.1
 # Changelog:
+#   2026-12-30.1  Removed MODE; SAVE_INTERVAL_HOURS=0 disables saving.
 #   2026-12-29.1  First version.
 # Installed: /etc/default/emmc-wear-check
 # Written by Grok Bot, an AI assistant. / Написано Grok Bot, ШІ-асистентом.
@@ -8,19 +9,16 @@
 # EN: After any change run: sudo emmc-wear-check --apply
 # UK: Після будь-якої зміни виконайте: sudo emmc-wear-check --apply
 
-# EN: off = no persistent writes; samples stay in RAM. Use it when another
-#     server keeps the lifetime total.
-# UK: off = жодних постійних записів; вимірювання лишаються в RAM. Обирайте,
-#     коли сумарний обсяг зберігає інший сервер.
-# EN: local = keep a lifetime total on this device across reboots.
-# UK: local = зберігати на цьому пристрої сумарний обсяг з урахуванням
-#     перезавантажень.
-MODE=local
-
-# EN: Hours between saves in local mode, for example 1, 3, 6, 12 or 24. A clean
-#     shutdown always saves too.
-# UK: Години між збереженнями в режимі local, наприклад 1, 3, 6, 12 або 24.
-#     Коректне вимкнення також завжди зберігає.
+# EN: 0 = no persistent writes; samples stay in /run (RAM), and nothing is
+#     saved at shutdown. Use it when another server keeps the lifetime total.
+#     N > 0 = keep a lifetime total on this device across reboots, saved every
+#     N hours (for example 1, 3, 6, 8, 12 or 24) and at every clean shutdown.
+# UK: 0 = жодних постійних записів; вимірювання лишаються в /run (RAM), і під
+#     час вимкнення нічого не зберігається. Обирайте, коли сумарний обсяг
+#     зберігає інший сервер.
+#     N > 0 = зберігати на цьому пристрої сумарний обсяг з урахуванням
+#     перезавантажень, кожні N годин (наприклад 1, 3, 6, 8, 12 або 24) і під
+#     час кожного коректного вимкнення.
 SAVE_INTERVAL_HOURS=24
 
 # EN: auto = first eMMC/SD device (usually mmcblk0). Several: DEVICES="mmcblk0
@@ -42,12 +40,12 @@ RATED_TBW=
 MAX_DAILY_MB=1000
 MIN_DELTA_HOURS=1.0
 
-# EN: local mode: also append a history line to /var/log/emmc-wear.log on each
+# EN: SAVE_INTERVAL_HOURS > 0: also append a history line to /var/log/emmc-wear.log on each
 #     --log run (an extra write).
-# UK: Режим local: також додавати рядок історії до /var/log/emmc-wear.log під
+# UK: SAVE_INTERVAL_HOURS > 0: також додавати рядок історії до /var/log/emmc-wear.log під
 #     час кожного --log (додатковий запис).
 KEEP_LOG=no
 
-# EN: Where local mode keeps its single small state file.
-# UK: Де режим local зберігає свій єдиний невеликий файл стану.
+# EN: Where SAVE_INTERVAL_HOURS > 0 keeps its single small state file.
+# UK: Де за SAVE_INTERVAL_HOURS > 0 зберігається єдиний невеликий файл стану.
 STATE_FILE=/var/lib/emmc-wear-check/state.json

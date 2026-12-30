@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Version: 2026-12-29.1
+# Version: 2026-12-30.1
 # Changelog:
+#   2026-12-30.1  Use only SAVE_INTERVAL_HOURS; added legacy MODE and
+#                 shutdown no-op tests.
 #   2026-12-29.1  First version.
 # Installed: not installed; run from the source folder
 # Written by Grok Bot, an AI assistant. / Написано Grok Bot, ШІ-асистентом.
@@ -130,7 +132,7 @@ class Legacy(Base):
 
 class Off(Base):
     def test_only_ram_is_written(self):
-        self.conf(MODE="off")
+        self.conf(SAVE_INTERVAL_HOURS=0)
         self.put("disk/emmc-wear.log", "old history\n")
         before = self.snapshot()
         m = self.js("--log")
@@ -139,13 +141,13 @@ class Off(Base):
         self.assertAlmostEqual(m["avg_mib_per_hour_since_boot"], 4.17)
         self.assertIsNone(m["lifetime_written_mib"])
         self.assertEqual(m["lifetime_status"], "disabled")
-        self.assertIn("MODE=off", self.run_())
+        self.assertIn("SAVE_INTERVAL_HOURS=0", self.run_())
         self.run_("--save")
         self.assertEqual(self.snapshot(), before)
         self.assertIn("written_mb=100.0", self.get("ram/run/emmc-wear.log"))
 
     def test_delta_alert_from_ram(self):
-        self.conf(MODE="off", MAX_DAILY_MB=200, RATED_TBW=1)
+        self.conf(SAVE_INTERVAL_HOURS=0, MAX_DAILY_MB=200, RATED_TBW=1)
         self.run_("--log")
         line = self.get("ram/run/emmc-wear.log").split(" ", 1)
         ts = datetime.datetime.fromisoformat(line[0]) - datetime.timedelta(hours=12)
@@ -158,7 +160,7 @@ class Off(Base):
         self.assertEqual(m["life_estimate"]["basis"], "total-life-from-new")
 
     def test_ram_log_is_bounded(self):
-        self.conf(MODE="off")
+        self.conf(SAVE_INTERVAL_HOURS=0)
         self.run_("--log")
         line = self.get("ram/run/emmc-wear.log")
         self.put("ram/run/emmc-wear.log", line * 40)
@@ -166,20 +168,20 @@ class Off(Base):
         self.assertEqual(len(self.get("ram/run/emmc-wear.log").splitlines()), 30)
 
     def test_apply_disables_persistent_stamp(self):
-        self.conf(MODE="off")
+        self.conf(SAVE_INTERVAL_HOURS=0)
         self.run_("--apply")
         self.assertIn("Persistent=false", self.get("units/emmc-wear-check.timer.d/mode.conf"))
         self.assertEqual(self.get("calls").split("\n")[0], "daemon-reload")
         self.assertIn("StandardOutput=null", self.get("units/emmc-wear-check.service.d/mode.conf"))
         self.assertFalse(os.path.exists(self.state))
-        self.conf(MODE="local")
+        self.conf(SAVE_INTERVAL_HOURS=24)
         self.run_("--apply")
         self.assertFalse(os.path.exists(self.p("units/emmc-wear-check.service.d/mode.conf")))
 
 
 class Local(Base):
     def test_interval_shutdown_reboot(self):
-        self.conf(MODE="local", SAVE_INTERVAL_HOURS=3)
+        self.conf(SAVE_INTERVAL_HOURS=3)
         self.run_("--apply")
         self.assertEqual(self.saved(), 100)
         self.assertIn("OnUnitActiveSec=10800s", self.get("units/emmc-wear-check.timer.d/mode.conf"))
@@ -221,7 +223,7 @@ class Local(Base):
         self.assertEqual(self.saved(), 370)
 
     def test_eight_hour_interval(self):
-        self.conf(MODE="local", SAVE_INTERVAL_HOURS=8)
+        self.conf(SAVE_INTERVAL_HOURS=8)
         self.run_("--apply")
         conf = self.get("units/emmc-wear-check.timer.d/mode.conf")
         self.assertIn("OnCalendar=\n", conf)
@@ -237,7 +239,7 @@ class Local(Base):
         self.assertEqual(self.saved(), 180)
 
     def test_alerts_and_estimate(self):
-        self.conf(MODE="local", MAX_DAILY_MB=100, RATED_TBW=0.5)
+        self.conf(SAVE_INTERVAL_HOURS=24, MAX_DAILY_MB=100, RATED_TBW=0.5)
         self.dev("mmcblk0", 100, "0x02 0x01", "0x01")
         self.run_("--log")
         self.age_state(12)
@@ -255,14 +257,14 @@ class Local(Base):
     def test_migration_from_old_log(self):
         ts = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=6)).isoformat(timespec="seconds")
         self.put("disk/emmc-wear.log", "%s uptime_days=0.75 written_mb=80.0 lifetime_written_mb=500.0\n" % ts)
-        self.conf(MODE="local", KEEP_LOG="yes")
+        self.conf(SAVE_INTERVAL_HOURS=24, KEEP_LOG="yes")
         self.run_("--log")
         self.assertEqual(self.saved(), 520)
         self.assertIn("lifetime_written_mb=520.0", self.get("disk/emmc-wear.log"))
 
     def test_multiple_devices(self):
         self.dev("mmcblk1", 7)
-        self.conf(MODE="local", DEVICES='"mmcblk0, /dev/mmcblk1"')
+        self.conf(SAVE_INTERVAL_HOURS=24, DEVICES='"mmcblk0, /dev/mmcblk1"')
         m = self.js("--log")
         self.assertEqual(m["additional_devices"][0]["lifetime_written_mib"], 7.0)
         shutil.rmtree(self.p("sys/mmcblk1"))
@@ -270,7 +272,7 @@ class Local(Base):
         self.assertEqual(self.saved("mmcblk1"), 7)
 
     def test_parallel_saves(self):
-        self.conf(MODE="local")
+        self.conf(SAVE_INTERVAL_HOURS=24)
         self.run_("--save")
         self.dev("mmcblk0", 130)
         ps = [subprocess.Popen([sys.executable, "-B", SCRIPT, "--save"], env=self.env) for _ in range(5)]
@@ -278,7 +280,7 @@ class Local(Base):
         self.assertEqual(self.saved(), 130)
 
     def test_damaged_state_is_kept(self):
-        self.conf(MODE="local")
+        self.conf(SAVE_INTERVAL_HOURS=24)
         self.run_("--save")
         self.put(self.state, "{broken")
         self.run_("--save", ok=False)
@@ -286,10 +288,10 @@ class Local(Base):
         self.assertEqual(self.get(self.state), "{broken")
 
     def test_switch_to_off(self):
-        self.conf(MODE="local")
+        self.conf(SAVE_INTERVAL_HOURS=24)
         self.run_("--apply")
         self.dev("mmcblk0", 120)
-        self.conf(MODE="off")
+        self.conf(SAVE_INTERVAL_HOURS=0)
         self.run_("--apply")
         self.assertEqual(self.saved(), 120)
         self.assertFalse(os.path.exists(self.p("units/emmc-wear-check-shutdown.service")))
@@ -298,7 +300,7 @@ class Local(Base):
 
 class Config(Base):
     def test_bad_values(self):
-        for kw in ({"MODE": "on"}, {"SAVE_INTERVAL_HOURS": 0}, {"SAVE_INTERVAL_HOURS": "nan"},
+        for kw in ({"MODE": "on"}, {"SAVE_INTERVAL_HOURS": -1}, {"SAVE_INTERVAL_HOURS": 0.01}, {"SAVE_INTERVAL_HOURS": "inf"}, {"SAVE_INTERVAL_HOURS": "nan"},
                    {"RATED_TBW": "x"}, {"TYPO": 1}, {"DEVICES": "../x"}, {"STATE_FILE": "rel"}):
             self.conf(**kw)
             self.run_(ok=False)
@@ -306,7 +308,51 @@ class Config(Base):
     def test_example_config(self):
         shutil.copy(os.path.join(HERE, "emmc-wear-check.conf.example"), self.p("conf"))
         self.assertEqual(self.js()["mode"], "local")
-        self.assertEqual(self.run_("--version").strip(), "2026-12-29.1")
+        self.assertEqual(self.run_("--version").strip(), "2026-12-30.1")
+
+
+    def stderr(self, *a):
+        r = subprocess.run([sys.executable, "-B", SCRIPT] + list(a), env=self.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stderr
+
+    def test_legacy_mode_mapping(self):
+        cases = [
+            ({"MODE": "off", "SAVE_INTERVAL_HOURS": 24}, 0.0),
+            ({"MODE": "off"}, 0.0),
+            ({"MODE": "local", "SAVE_INTERVAL_HOURS": 6}, 6.0),
+            ({"MODE": "local"}, 24.0),
+            ({"MODE": "local", "SAVE_INTERVAL_HOURS": 0}, 0.0),
+        ]
+        for kw, expected in cases:
+            self.conf(**kw)
+            m = self.js()
+            self.assertEqual(m["save_interval_hours"], expected)
+            self.assertEqual(m["mode"], "local" if expected else "off")
+            self.assertIn("MODE=%s is obsolete" % kw["MODE"], self.stderr("--json"))
+        self.conf(SAVE_INTERVAL_HOURS=8)
+        self.assertEqual(self.stderr("--json"), "")
+
+    def test_default_is_off(self):
+        self.conf()
+        m = self.js("--log")
+        self.assertEqual(m["save_interval_hours"], 0.0)
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_off_keeps_leftover_state_and_shutdown_is_noop(self):
+        self.conf(SAVE_INTERVAL_HOURS=8)
+        self.run_("--apply")
+        self.dev("mmcblk0", 150)
+        # EN: A shutdown hook left over from before --apply must still do nothing.
+        # UK: Обробник вимкнення, що залишився до запуску --apply, також нічого
+        #     не повинен робити.
+        self.conf(SAVE_INTERVAL_HOURS=0, KEEP_LOG="yes")
+        before = self.snapshot()
+        self.run_("--save")
+        self.run_("--log")
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("OnUnitActiveSec=28800s", self.get("units/emmc-wear-check.timer.d/mode.conf"))
 
 
 if __name__ == "__main__":
