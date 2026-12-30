@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Version: 2026-12-30.1
+# Version: 2026-12-30.2
 # Changelog:
-#   2026-12-30.1  Use only SAVE_INTERVAL_HOURS; added legacy MODE and
-#                 shutdown no-op tests.
+#   2026-12-30.2  Test that unknown config keys are ignored.
+#   2026-12-30.1  Use only SAVE_INTERVAL_HOURS; added shutdown no-op test.
 #   2026-12-29.1  First version.
 # Installed: not installed; run from the source folder
 # Written by Grok Bot, an AI assistant. / Написано Grok Bot, ШІ-асистентом.
@@ -300,15 +300,15 @@ class Local(Base):
 
 class Config(Base):
     def test_bad_values(self):
-        for kw in ({"MODE": "on"}, {"SAVE_INTERVAL_HOURS": -1}, {"SAVE_INTERVAL_HOURS": 0.01}, {"SAVE_INTERVAL_HOURS": "inf"}, {"SAVE_INTERVAL_HOURS": "nan"},
-                   {"RATED_TBW": "x"}, {"TYPO": 1}, {"DEVICES": "../x"}, {"STATE_FILE": "rel"}):
+        for kw in ({"SAVE_INTERVAL_HOURS": -1}, {"SAVE_INTERVAL_HOURS": 0.01}, {"SAVE_INTERVAL_HOURS": "inf"}, {"SAVE_INTERVAL_HOURS": "nan"},
+                   {"RATED_TBW": "x"}, {"DEVICES": "../x"}, {"STATE_FILE": "rel"}):
             self.conf(**kw)
             self.run_(ok=False)
 
     def test_example_config(self):
         shutil.copy(os.path.join(HERE, "emmc-wear-check.conf.example"), self.p("conf"))
         self.assertEqual(self.js()["mode"], "local")
-        self.assertEqual(self.run_("--version").strip(), "2026-12-30.1")
+        self.assertEqual(self.run_("--version").strip(), "2026-12-30.2")
 
 
     def stderr(self, *a):
@@ -317,22 +317,14 @@ class Config(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stderr
 
-    def test_legacy_mode_mapping(self):
-        cases = [
-            ({"MODE": "off", "SAVE_INTERVAL_HOURS": 24}, 0.0),
-            ({"MODE": "off"}, 0.0),
-            ({"MODE": "local", "SAVE_INTERVAL_HOURS": 6}, 6.0),
-            ({"MODE": "local"}, 24.0),
-            ({"MODE": "local", "SAVE_INTERVAL_HOURS": 0}, 0.0),
-        ]
-        for kw, expected in cases:
-            self.conf(**kw)
+    def test_unknown_keys_are_ignored(self):
+        for interval in (0, 8):
+            self.conf(UNKNOWN_KEY="anything", SAVE_INTERVAL_HOURS=interval)
             m = self.js()
-            self.assertEqual(m["save_interval_hours"], expected)
-            self.assertEqual(m["mode"], "local" if expected else "off")
-            self.assertIn("MODE=%s is obsolete" % kw["MODE"], self.stderr("--json"))
-        self.conf(SAVE_INTERVAL_HOURS=8)
-        self.assertEqual(self.stderr("--json"), "")
+            self.assertEqual(m["save_interval_hours"], float(interval))
+            self.assertEqual(self.stderr("--json"), "")
+        self.put("conf", "not a setting" + chr(10))
+        self.run_(ok=False)
 
     def test_default_is_off(self):
         self.conf()

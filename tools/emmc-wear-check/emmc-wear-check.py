@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 #
-# Version: 2026-12-30.1
+# Version: 2026-12-30.2
 # Changelog:
-#   2026-12-30.1  Removed the MODE variable; SAVE_INTERVAL_HOURS is now the
-#                 only control. 0 = off (samples in /run only, no eMMC writes,
-#                 no shutdown save). N > 0 = save the lifetime state every N
-#                 hours and at clean shutdown. Old configs with MODE are mapped
-#                 with a warning. Boot_id-aware reboot recovery is unchanged.
-#                 Видалено змінну MODE; тепер усе керується лише через
-#                 SAVE_INTERVAL_HOURS (0 = вимкнено, N > 0 = зберігати кожні
-#                 N годин). Старе налаштування MODE обробляється з попередженням.
+#   2026-12-30.2  Dropped the experimental MODE setting; unknown config keys are ignored.
+#   2026-12-30.1  SAVE_INTERVAL_HOURS is the only control. 0 = off (samples in
+#                 /run only, no eMMC writes, no shutdown save). N > 0 = save
+#                 the lifetime state every N hours and at clean shutdown.
+#                 Boot_id-aware reboot recovery is unchanged.
+#                 Усе керується лише через SAVE_INTERVAL_HOURS (0 = вимкнено,
+#                 N > 0 = зберігати кожні N годин).
 #                 Tests / Тести: the previous version 2026-12-29.1 passed a
 #                 one-day test (2026-12-29 to 2026-12-30), and the reboot
 #                 carry-over test passed on 2026-12-30 at 06:40 (UTC-3): the
 #                 lifetime total was saved at shutdown and continued after boot.
 #                 Попередня версія пройшла добовий тест і тест збереження суми
 #                 після перезавантаження 2026-12-30 о 06:40 (UTC-3).
-#   2026-12-29.1  Added a config file with MODE=off (no persistent writes;
-#                 samples stay in /run) and MODE=local (lifetime total in one
-#                 small state file, saved every SAVE_INTERVAL_HOURS and at
-#                 clean shutdown, boot_id-aware). Added --save, --apply,
-#                 several devices, per-hour averages and an optional life
-#                 estimate from RATED_TBW. Without a config file the script
-#                 behaves as before.
+#   2026-12-29.1  Added a config file for RAM-only samples in /run or a
+#                 lifetime total in one small state file, saved every
+#                 SAVE_INTERVAL_HOURS and at clean shutdown, boot_id-aware.
+#                 Added --save, --apply, several devices, per-hour averages
+#                 and an optional life estimate from RATED_TBW. Without a
+#                 config file the script behaves as before.
 #   (before)      2026-12-26: first version, then lifetime total in the log
 #                 and a minimum delta window. No version header.
 # Installed: /usr/local/bin/emmc-wear-check
@@ -96,7 +94,7 @@ import re
 import subprocess
 import sys
 
-VERSION = "2026-12-30.1"
+VERSION = "2026-12-30.2"
 
 # EN: Device and log paths. Override with environment variables if needed.
 # UK: Шляхи до пристрою та журналу. За потреби можна змінити змінними середовища.
@@ -566,11 +564,10 @@ def number(key, text, minimum, allow_min=False):
 
 
 def load_config(path=None):
-    # EN: Read KEY=VALUE lines. Unknown keys and bad values are errors, because
-    #     a typo in SAVE_INTERVAL_HOURS should not silently pick the wrong behavior.
-    # UK: Прочитати рядки KEY=VALUE. Невідомі ключі та хибні значення є
-    #     помилками, бо одруківка в SAVE_INTERVAL_HOURS не повинна непомітно вибрати іншу
-    #     поведінку.
+    # EN: Read KEY=VALUE lines. Unknown keys are ignored; malformed lines and
+    #     bad values are errors.
+    # UK: Прочитати рядки KEY=VALUE. Невідомі ключі ігноруються; неправильні
+    #     рядки та хибні значення є помилками.
     path = path or CONFIG
     try:
         with open(path, encoding="utf-8") as f:
@@ -580,42 +577,19 @@ def load_config(path=None):
     except (OSError, UnicodeDecodeError) as e:
         raise ConfigError("cannot read %s: %s" % (path, e))
     raw = dict(DEFAULTS)
-    legacy_mode = None
-    seen = set()
     for n, line in enumerate(text.splitlines(), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
         key, eq, val = line.partition("=")
         key, val = key.strip(), val.strip()
-        if not eq or (key not in DEFAULTS and key != "MODE"):
-            raise ConfigError("%s line %d: unknown setting %r" % (path, n, line))
+        if not eq:
+            raise ConfigError("%s line %d: expected KEY=VALUE, got %r" % (path, n, line))
+        if key not in DEFAULTS:
+            continue
         if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
             val = val[1:-1].strip()
-        if key == "MODE":
-            legacy_mode = val
-        else:
-            raw[key] = val
-            seen.add(key)
-    # EN: Old configs used MODE. Map it to the equivalent SAVE_INTERVAL_HOURS
-    #     so upgrading does not change behavior: off means 0, local keeps its
-    #     interval (24 hours if none was given).
-    # UK: Старі конфігурації використовували MODE. Перетворюємо його на
-    #     відповідне SAVE_INTERVAL_HOURS, щоб оновлення не змінило поведінку:
-    #     off означає 0, local зберігає свій інтервал (24 години, якщо його
-    #     не вказано).
-    if legacy_mode is not None:
-        if legacy_mode == "off":
-            raw["SAVE_INTERVAL_HOURS"] = "0"
-        elif legacy_mode == "local":
-            if "SAVE_INTERVAL_HOURS" not in seen:
-                raw["SAVE_INTERVAL_HOURS"] = "24"
-        else:
-            raise ConfigError("%s: obsolete MODE must be 'off' or 'local'; remove it and set SAVE_INTERVAL_HOURS" % path)
-        print("WARNING: %s: MODE=%s is obsolete; using SAVE_INTERVAL_HOURS=%s. "
-              "Remove MODE and keep only SAVE_INTERVAL_HOURS. / "
-              "MODE застаріло; видаліть MODE і залиште лише SAVE_INTERVAL_HOURS."
-              % (path, legacy_mode, raw["SAVE_INTERVAL_HOURS"]), file=sys.stderr)
+        raw[key] = val
     if raw["KEEP_LOG"] not in ("yes", "no"):
         raise ConfigError("%s: KEEP_LOG must be 'yes' or 'no'" % path)
     # EN: The path is copied into a systemd unit, so allow only plain

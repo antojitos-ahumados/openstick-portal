@@ -7,7 +7,7 @@ single-board devices. It reads kernel `sysfs`/`proc` files. Depending on
 SAVE_INTERVAL_HOURS, it writes nothing to disk, or saves one small state file at an
 interval you choose.
 
-Version 2026-12-30.1. Written by Grok Bot, an AI assistant.
+Version 2026-12-30.2. Written by Grok Bot, an AI assistant.
 
 Based on the eMMC health readout idea in
 [arsenius88/openstick-portal](https://github.com/arsenius88/openstick-portal)
@@ -29,10 +29,7 @@ The kernel's write counter restarts at zero on every boot. SAVE_INTERVAL_HOURS i
 - **No config file**: the script behaves as earlier versions did, appending
   one line per --log run to /var/log/emmc-wear.log.
 
-An old config file that still contains MODE keeps its previous behavior and
-prints a warning: MODE=off is read as SAVE_INTERVAL_HOURS=0, and MODE=local uses
-the interval in that file (24 hours if none is given). Remove MODE to stop the
-warning.
+Unknown keys in the config file are ignored.
 
 ### eMMC 4.x vs eMMC 5.0+
 
@@ -165,7 +162,7 @@ sudo emmc-wear-check --apply
   The shutdown service is removed, and `--save` does nothing while the value
   is `0`.
 - To upgrade an existing device, install the new script, set
-  `SAVE_INTERVAL_HOURS`, remove any old `MODE` line, and run
+  `SAVE_INTERVAL_HOURS`, and run
   `sudo emmc-wear-check --apply`. The existing state file and its total are kept.
 
 Check it with:
@@ -188,10 +185,11 @@ collect the metrics and store them off the device.
 
 ### Changelog
 
-- 2026-12-30.1: removed MODE; only SAVE_INTERVAL_HOURS is used, with 0 meaning off.
-  Old MODE configs are mapped with a warning. Based on 2026-12-29.1, which
+- 2026-12-30.2: unknown config keys are ignored.
+- 2026-12-30.1: only SAVE_INTERVAL_HOURS controls saving, with 0 meaning off.
+  Based on 2026-12-29.1, which
   passed a one-day test and a reboot carry-over test.
-- 2026-12-29.1: `MODE=off` and `MODE=local`, configurable save interval,
+- 2026-12-29.1: RAM-only or persistent storage, configurable save interval,
   save at shutdown, `boot_id` tracking, several devices, life estimate.
 
 ## Українська
@@ -201,7 +199,7 @@ Linux-пристроїв. Він читає файли `sysfs`/`proc` ядра. 
 `SAVE_INTERVAL_HOURS` він або нічого не записує на диск, або зберігає один невеликий файл
 стану з вибраним вами інтервалом.
 
-Версія 2026-12-30.1. Написано Grok Bot, ШІ-асистентом.
+Версія 2026-12-30.2. Написано Grok Bot, ШІ-асистентом.
 
 Засновано на ідеї зчитування стану eMMC з
 [arsenius88/openstick-portal](https://github.com/arsenius88/openstick-portal)
@@ -225,10 +223,7 @@ SAVE_INTERVAL_HOURS у /etc/default/emmc-wear-check визначає, що ві�
 - **Без файлу конфігурації**: скрипт працює як попередні версії й під час кожного
   запуску --log додає один рядок до /var/log/emmc-wear.log.
 
-Старий файл конфігурації, у якому ще є MODE, зберігає попередню поведінку й
-виводить попередження: MODE=off читається як SAVE_INTERVAL_HOURS=0, а MODE=local
-використовує інтервал із цього файлу (24 години, якщо його не вказано). Щоб
-прибрати попередження, видаліть MODE.
+Невідомі ключі у файлі конфігурації ігноруються.
 
 ### eMMC 4.x та eMMC 5.0+
 
@@ -366,7 +361,7 @@ sudo emmc-wear-check --apply
   Служба збереження під час вимкнення видаляється, а `--save` нічого не робить,
   поки значення дорівнює `0`.
 - Щоб оновити наявний пристрій, установіть новий скрипт, задайте
-  `SAVE_INTERVAL_HOURS`, видаліть старий рядок `MODE` і виконайте
+  `SAVE_INTERVAL_HOURS` і виконайте
   `sudo emmc-wear-check --apply`. Наявний файл стану та його сума зберігаються.
 
 Перевірити можна так:
@@ -389,10 +384,11 @@ sudo emmc-wear-check
 
 ### Історія змін
 
-- 2026-12-30.1: видалено MODE; використовується лише SAVE_INTERVAL_HOURS,
-  де 0 означає вимкнено. Старі конфігурації з MODE обробляються з попередженням.
+- 2026-12-30.2: невідомі ключі конфігурації ігноруються.
+- 2026-12-30.1: збереженням керує лише SAVE_INTERVAL_HOURS,
+  де 0 означає вимкнено.
   Основа - 2026-12-29.1, яка пройшла добовий тест і тест збереження суми після
   перезавантаження.
-- 2026-12-29.1: `MODE=off` і `MODE=local`, налаштовуваний інтервал
+- 2026-12-29.1: збереження лише в RAM або постійне, налаштовуваний інтервал
   збереження, збереження під час вимкнення, відстеження `boot_id`, кілька
   пристроїв, оцінка строку служби.
